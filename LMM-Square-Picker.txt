@@ -1,0 +1,164 @@
+ScriptName Square Picker
+
+# Run (not acquire at items) on a loaded Navigator map 
+# input min and max square size in microns
+
+scRadius = 3
+scTarget = 1800
+scThresh = 0.60
+
+ReportIfNavOpen
+If $reportedValue1 == 0
+    Exit Open Navigator and load the LMM first.
+EndIf
+ReportIfNavAcquiring
+If $reportedValue1 != 0
+    Exit Run only when Navigator acquisition is finished.
+EndIf
+ReportCurrentBuffer
+scBuf @= $reportedValue1
+If $reportedValue2 == 0
+    Exit Display the LMM in the main window first.
+EndIf
+ReportNumTableItems
+If $reportedValue1 < 1
+    Exit Load an existing Navigator map first.
+EndIf
+
+EnterOneNumber Minimum opening size in microns
+scLow = $reportedValue1
+If $scLow <= 0
+    Exit Minimum must be positive.
+EndIf
+EnterOneNumber Maximum opening size in microns
+scHigh = $reportedValue1
+If $scHigh <= $scLow
+    Exit Maximum must exceed minimum.
+EndIf
+
+AutoContourGridSquares $scBuf $scTarget $scThresh 0 $scLow $scHigh 0
+YesNoBox Add center points for visible contours in buffer $scBuf from $scLow to $scHigh microns? No keeps only the preview.
+If $reportedValue1 == 0
+    Exit Preview only. No Navigator items were added.
+EndIf
+
+# Only the appended polygon block belongs to this run.
+ReportNumTableItems
+scBase = $reportedValue1
+MakePolygonsAtSquares
+ReportNumTableItems
+scLast = $reportedValue1
+scN = $scLast - $scBase
+If $scN <= 0
+    Exit No visible contours were converted. Check the threshold and filters.
+EndIf
+scFirst = $scBase + 1
+NavIndexItemDrawnOn $scFirst
+scMap = $reportedValue1
+scValid = 1
+If $scMap < 1
+    scValid = 0
+Else
+    ReportOtherItem $scMap
+    scReg = $navRegis
+EndIf
+
+# Capture SerialEM's montage-aware centers while the polygons are present.
+NewArray scPX 0 $scN
+NewArray scPY 0 $scN
+NewArray scZ 0 $scN
+NewArray scSX 0 $scN
+NewArray scSY 0 $scN
+SuppressReports 1
+Loop $scN scK
+    scIndex = $scBase + $scK
+    ReportOtherItem $scIndex
+    If $reportedValue5 != 1
+        Exit Unexpected item in new block. No items removed. Inspect Navigator.
+    EndIf
+    scSX[$scK] = $reportedValue2
+    scSY[$scK] = $reportedValue3
+    scZ[$scK] = $reportedValue4
+    If $scValid == 1
+        If $navRegis != $scReg
+            scValid = 0
+        EndIf
+        NavIndexItemDrawnOn $scIndex
+        If $reportedValue1 != $scMap
+            scValid = 0
+        EndIf
+        ReportItemImageCoords $scIndex $scBuf
+        If $reportedValue3 != 1
+            scValid = 0
+        EndIf
+        scPX[$scK] = $reportedValue1
+        scPY[$scK] = $reportedValue2
+    EndIf
+EndLoop
+
+# Remove only the temporary polygons, from the end back to the first new row.
+DoLoop scDel $scLast $scFirst -1
+    ReportNumTableItems
+    If $reportedValue1 != $scDel
+        Exit Table changed during cleanup. Stopped. Inspect Navigator.
+    EndIf
+    ReportOtherItem $scDel
+    If $reportedValue5 != 1
+        Exit Unexpected item during cleanup. Stopped. Inspect Navigator.
+    EndIf
+    DeleteNavigatorItem $scDel
+EndLoop
+ReportNumTableItems
+If $reportedValue1 != $scBase
+    Exit Unexpected table size. Inspect Navigator before retrying.
+EndIf
+If $scValid == 0
+    Exit Check that the displayed LMM is a loaded map in the current registration. No points added.
+EndIf
+
+# Cache only pre-existing points on this LMM, excluding maps and polygons.
+NewArray scOldX 0 $scBase
+NewArray scOldY 0 $scBase
+scOldN = 0
+Loop $scBase scJ
+    NavIndexItemDrawnOn $scJ
+    If $reportedValue1 == $scMap
+        ReportOtherItem $scJ
+        If $reportedValue5 == 0 AND $navRegis == $scReg
+            scOldN = $scOldN + 1
+            scOldX[$scOldN] = $reportedValue2
+            scOldY[$scOldN] = $reportedValue3
+        EndIf
+    EndIf
+EndLoop
+
+GetUniqueNavID
+scGroup = $reportedValue1
+scR2 = $scRadius * $scRadius
+scAdded = 0
+SuspendNavRedraw 1
+Loop $scN scI
+    scDup = 0
+    Loop $scOldN scQ
+        scDX = $scSX[$scI] - $scOldX[$scQ]
+        scDY = $scSY[$scI] - $scOldY[$scQ]
+        scD2 = $scDX * $scDX + $scDY * $scDY
+        If $scD2 <= $scR2
+            scDup = 1
+            Break
+        EndIf
+    EndLoop
+    If $scDup == 0
+        AddImagePosAsNavPoint $scBuf $scPX[$scI] $scPY[$scI] $scZ[$scI] $scGroup 1
+        scNew = $reportedValue1
+        SetItemAcquire $scNew 0
+        scAdded = $scAdded + 1
+    EndIf
+EndLoop
+SuspendNavRedraw 0
+SuppressReports 0
+scSkip = $scN - $scAdded
+Echo LMM map $scMap matched $scN openings. Added $scAdded center points. Skipped $scSkip near existing points.
+If $scAdded > 0
+    Echo Review the new group before enabling Acquire. No acquisition started.
+EndIf
